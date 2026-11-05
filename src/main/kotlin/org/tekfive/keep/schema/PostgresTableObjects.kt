@@ -171,11 +171,13 @@ class PostgresTableObjectsBuilder internal constructor(
     fun index(
         name: String, vararg columns: Column<*>, unique: Boolean = false, method: String = "btree",
         include: List<Column<*>> = emptyList(), predicate: SqlExpression? = null, nullsNotDistinct: Boolean = false,
-    ) = index(name, columns.map { it.indexKey() }, unique, method, include, predicate, nullsNotDistinct)
+        storageParameters: Map<String, Int> = emptyMap(), concurrently: Boolean = false,
+    ) = index(name, columns.map { it.indexKey() }, unique, method, include, predicate, nullsNotDistinct, storageParameters, concurrently)
 
     fun index(
         name: String, keys: List<PostgresIndexKey>, unique: Boolean = false, method: String = "btree",
         include: List<Column<*>> = emptyList(), predicate: SqlExpression? = null, nullsNotDistinct: Boolean = false,
+        storageParameters: Map<String, Int> = emptyMap(), concurrently: Boolean = false,
     ) {
         validateName(name, "index")
         validateName(method, "index method")
@@ -183,7 +185,11 @@ class PostgresTableObjectsBuilder internal constructor(
         require(!nullsNotDistinct || unique) { "NULLS NOT DISTINCT requires a unique index" }
         validateColumns(keys.filterIsInstance<PostgresIndexKey.ColumnKey>().map { it.column } + include)
         require(include.distinct().size == include.size) { "Duplicate included columns in index $name" }
-        objects += PostgresIndexDefinition(name, table, keys.toList(), unique, method, include.toList(), predicate, nullsNotDistinct)
+        require(storageParameters.all { (key, value) -> key.matches(Regex("[a-z][a-z0-9_]*")) && value > 0 }) {
+            "Index storage parameters require lowercase identifiers and positive integer values"
+        }
+        objects += PostgresIndexDefinition(name, table, keys.toList(), unique, method, include.toList(), predicate, nullsNotDistinct,
+            storageParameters.toMap(), concurrently)
     }
 
     /** Treats nulls as equal when [nullsNotDistinct] is true (PostgreSQL 15+). */

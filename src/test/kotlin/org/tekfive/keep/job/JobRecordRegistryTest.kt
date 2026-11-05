@@ -50,6 +50,63 @@ class JobRecordRegistryTest {
         val registry = JobRegistry()
         assertTrue(registry.jobTypeIds.isEmpty())
     }
+
+    @Test
+    fun `successful execution retention defaults to no count limit`() {
+        val registry = JobRegistry()
+        val spec = TestJobSpec("default-retention")
+
+        assertNull(spec.maxSuccessfulExecutionsToKeep)
+        registry.register(spec)
+
+        assertEquals(spec, registry[spec.jobTypeIdentifier])
+        assertNull(registry[spec.jobTypeIdentifier]!!.maxSuccessfulExecutionsToKeep)
+    }
+
+    @Test
+    fun `register accepts zero successful executions to keep`() {
+        val registry = JobRegistry()
+        val spec = retentionSpec(0)
+
+        registry.register(spec)
+
+        assertEquals(spec, registry[spec.jobTypeIdentifier])
+        assertEquals(0, registry[spec.jobTypeIdentifier]!!.maxSuccessfulExecutionsToKeep)
+    }
+
+    @Test
+    fun `register accepts a positive successful execution retention limit`() {
+        val registry = JobRegistry()
+        val spec = retentionSpec(10)
+
+        registry.register(spec)
+
+        assertEquals(spec, registry[spec.jobTypeIdentifier])
+        assertEquals(10, registry[spec.jobTypeIdentifier]!!.maxSuccessfulExecutionsToKeep)
+    }
+
+    @Test
+    fun `register rejects negative successful execution retention without storing the spec`() {
+        listOf(-1, Int.MIN_VALUE).forEach { limit ->
+            val registry = JobRegistry()
+            val spec = retentionSpec(limit)
+
+            assertThrows<IllegalArgumentException> { registry.register(spec) }
+
+            assertNull(registry[spec.jobTypeIdentifier])
+            assertTrue(registry.jobTypeIds.isEmpty())
+            assertTrue(registry.jobSpecs.isEmpty())
+        }
+    }
+
+    private fun retentionSpec(limit: Int): JobSpec = object : JobSpec {
+        override val jobTypeIdentifier = "retention-job"
+        override val jobDescription = "Test successful execution retention registration."
+        override val maxSuccessfulExecutionsToKeep = limit
+        override fun createJob(): Job = object : Job {
+            override fun execute(context: JobContext): JobResult = JobCompleted()
+        }
+    }
 }
 
 internal class TestJobSpec(override val jobTypeIdentifier: String) : JobSpec {

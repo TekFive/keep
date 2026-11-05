@@ -20,6 +20,7 @@ fun withAssociatedTables(tables: Iterable<Table>): List<Table> {
         require(previous == null) { "Different table objects declare ${table.tableName}." }
         result.add(table)
         if (table is HasAssociatedTables) table.associatedTables.forEach(::visit)
+        if (table is TypedDataTuple<*, *>) table.semanticProperties.forEach { visit(it.store) }
     }
     tables.forEach(::visit)
     return result

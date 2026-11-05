@@ -20,7 +20,7 @@ the database.
 | Type (File) | Responsibility |
 | --- | --- |
 | `Job` (Job.kt), `DatabaseTransactionJob` (DatabaseTransactionJob.kt) | The work itself. The transaction version runs the whole job in one database transaction. |
-| `JobSpec` (JobSpec.kt) | Describes a kind of job: its type, retries, limits, timeouts, and runtime estimate settings. |
+| `JobSpec` (JobSpec.kt) | Describes a kind of job: its type, retries, limits, timeouts, successful history retention, and runtime estimate settings. |
 | `JobRegistry` (JobRegistry.kt) | The specs a coordinator is allowed to run. |
 | `JobCoordinator` (JobCoordinator.kt) | The polling loop. It schedules repeating jobs, recovers retries, sweeps timeouts, and queues ready jobs for workers. |
 | `JobConfiguration` (JobConfiguration.kt) | Worker count, poll interval, timeout defaults, and the number of past runs used for runtime estimates. |
@@ -32,6 +32,19 @@ the database.
 | `JobLogger` (JobLogger.kt) | Writes job log lines to SLF4J and, above a set level, to the database. |
 
 ## Architecture
+
+### Successful job history
+
+`JobSpec.maxSuccessfulExecutionsToKeep` optionally limits the number of successful
+executions kept for a job type. A configured count replaces
+`JOB_RECORD_CLEANER_COMPLETED_KEEP_MINUTES` for that type: the cleaner keeps the
+newest completions regardless of age. Zero keeps none; null preserves age-based
+cleanup. Negative values are rejected when the spec is registered. Failed and
+other terminal outcomes continue to use their existing age retention.
+
+The coordinator supplies its registry to `JobSpec.createJob(registry)`. The
+default implementation calls `createJob()`, so existing specs need no changes.
+The cleaner uses the supplied registry to read retention settings when it runs.
 
 ### Runtime estimates
 

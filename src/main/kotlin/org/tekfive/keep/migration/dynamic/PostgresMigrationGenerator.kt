@@ -22,7 +22,10 @@ import org.tekfive.keep.schema.PostgresIndexDefinition
 import org.tekfive.keep.schema.PostgresExpressionConstraintDefinition
 import org.tekfive.keep.schema.PostgresExclusionConstraintDefinition
 import org.tekfive.keep.schema.creationOrder
+import org.tekfive.keep.schema.truncatePostgresIdentifier
 import org.tekfive.keep.schema.validateSharedDefinitions
+import org.tekfive.keep.vector.hasVectorColumns
+import org.tekfive.keep.vector.requireVectorDatabase
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.sql.Connection
@@ -83,6 +86,7 @@ object PostgresMigrationGenerator {
         val renames = resolveColumnRenames(connection, keepSchema.tables)
         val prerequisites = extensions + typeSchema + types.creates + renames
         return withSimulatedChanges(connection, prerequisites) {
+            if (keepSchema.hasVectorColumns) requireVectorDatabase(connection)
             val remaining = planSchema(connection, keepSchema, inventory, nonDestructive, types.drops)
             remaining.copy(statements = prerequisites + types.additions + remaining.statements)
         }
@@ -95,7 +99,9 @@ object PostgresMigrationGenerator {
                 buildSet { while (result.next()) add(result.getString(1)) }
             }
         }
-        return extensions.distinct().filterNot(installed::contains).map { CreateExtension(it) }
+        return extensions.distinct().filterNot(installed::contains).map {
+            CreateExtension(it, schema = if (it == KeepSchema.VECTOR) "public" else null)
+        }
     }
 
     private fun planSchema(
@@ -119,6 +125,8 @@ object PostgresMigrationGenerator {
                 candidates += candidate(CreateSequence(QualifiedName(sequenceName, keepSchema.schemaName)))
             }
 
+        planRemovedDynamicForeignKeyTriggers(connection, keepSchema).forEach { candidates += candidate(it) }
+        planRemovedSemanticTriggers(connection, keepSchema).forEach { candidates += candidate(it) }
         val (foreignKeyDrops, foreignKeyAdds) = planForeignKeys(connection, keepSchema)
         foreignKeyDrops.forEach { candidates += candidate(it) }
         val indexes = planIndexes(connection, keepSchema)
@@ -487,7 +495,9 @@ object PostgresMigrationGenerator {
                 (it is PostgresUniqueConstraintDefinition || it is PostgresExclusionConstraintDefinition) && it.name == droppedIndex
             }) return true
             if (recreatedIndexNames.any { it.equals(droppedIndex, ignoreCase = true) }) return false
-            val declaredIndices = keepSchema.tables.flatMap { table -> table.indices.map { it.indexName } }
+            val declaredIndices = keepSchema.tables.flatMap { table ->
+                table.indices.map { truncatePostgresIdentifier(it.indexName) }
+            }
             return declaredIndices.any { it.equals(droppedIndex, ignoreCase = true) }
         }
 

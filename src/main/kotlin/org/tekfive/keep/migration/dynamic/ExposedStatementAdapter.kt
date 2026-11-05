@@ -1,5 +1,7 @@
 package org.tekfive.keep.migration.dynamic
 
+import org.tekfive.keep.schema.truncatePostgresIdentifier
+
 /** Strict boundary for Exposed's SQL output. Unknown syntax fails instead of becoming opaque SQL. */
 internal object ExposedStatementAdapter {
     fun parse(sql: String): List<PostgresMigrationStatement> {
@@ -45,15 +47,16 @@ internal object ExposedStatementAdapter {
             require(!replace) { "CREATE OR REPLACE INDEX is unsupported" }
             val concurrently = c.take("CONCURRENTLY")
             val exists = ifNotExists(c)
-            val name = c.name()
+            val name = indexName(c)
             c.expect("ON")
             val table = c.name()
             val method = if (c.take("USING")) c.identifier() else null
             val keys = splitSqlList(c.group()).map(::SqlExpression)
             val include = if (c.take("INCLUDE")) names(c.group()) else emptyList()
             val nullsNotDistinct = if (c.take("NULLS")) { c.expect("NOT"); c.expect("DISTINCT"); true } else false
+            val storageParameters = if (c.take("WITH")) indexStorageParameters(c.group()) else emptyMap()
             val predicate = if (c.take("WHERE")) SqlExpression(c.rest()) else null
-            return CreateIndex(IndexDefinition(name, table, keys, unique, method, include, predicate, nullsNotDistinct), concurrently, exists)
+            return CreateIndex(IndexDefinition(name, table, keys, unique, method, include, predicate, nullsNotDistinct, storageParameters), concurrently, exists)
         }
         require(!unique) { "Unsupported UNIQUE statement: ${c.sql}" }
         val materialized = c.take("MATERIALIZED")
@@ -69,6 +72,18 @@ internal object ExposedStatementAdapter {
             }
         }
         throw IllegalArgumentException("Unsupported CREATE statement: ${c.sql}")
+    }
+
+    private fun indexStorageParameters(sql: String): Map<String, Int> = buildMap {
+        require(sql.isNotBlank()) { "Index WITH options must not be empty" }
+        splitSqlList(sql).forEach { entry ->
+            val option = SqlCursor(entry)
+            val name = option.identifier()
+            option.expect("=")
+            val value = option.rest().toIntOrNull()
+                ?: throw IllegalArgumentException("Index storage parameter $name requires an integer")
+            require(put(name, value) == null) { "Duplicate index storage parameter: $name" }
+        }
     }
 
     private fun alter(c: SqlCursor): List<PostgresMigrationStatement> {
@@ -166,8 +181,8 @@ internal object ExposedStatementAdapter {
         }
         val concurrently = kind == "INDEX" && c.take("CONCURRENTLY")
         val exists = ifExists(c)
-        val names = mutableListOf(c.name())
-        while (c.take(",")) names += c.name()
+        val names = mutableListOf(if (kind == "INDEX") indexName(c) else c.name())
+        while (c.take(",")) names += if (kind == "INDEX") indexName(c) else c.name()
         val behavior = behavior(c)
         return names.map { name ->
             when (kind) {
@@ -183,6 +198,13 @@ internal object ExposedStatementAdapter {
                 else -> error("Unsupported DROP statement: ${c.sql}")
             }
         }
+    }
+
+    // Exposed clips by character count, so multibyte index names can still exceed PostgreSQL's byte limit.
+    private fun indexName(c: SqlCursor): QualifiedName {
+        val first = c.identifier()
+        return if (c.take(".")) QualifiedName(truncatePostgresIdentifier(c.identifier()), first)
+        else QualifiedName(truncatePostgresIdentifier(first))
     }
 
     private fun column(c: SqlCursor): ColumnDefinition {

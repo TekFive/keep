@@ -5,6 +5,8 @@ import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.tekfive.keep.data.DataTable
 import org.tekfive.keep.db.db
 import org.tekfive.keep.db.dbConnection
+import org.tekfive.keep.vector.hasVectorColumns
+import org.tekfive.keep.vector.requireVectorDatabase
 import kotlin.io.use
 
 /**
@@ -38,8 +40,10 @@ abstract class AppSchema(
             TransactionManager.current().exec("CREATE SEQUENCE IF NOT EXISTS $sequence AS BIGINT MAXVALUE 9223372036854775807 START 1;")
         }
         for (ext in extensions) {
-            TransactionManager.current().exec("CREATE EXTENSION IF NOT EXISTS \"$ext\"")
+            TransactionManager.current().exec("CREATE EXTENSION IF NOT EXISTS \"$ext\"" +
+                if (ext == KeepSchema.VECTOR) " WITH SCHEMA public" else "")
         }
+        if (hasVectorColumns) requireVectorDatabase(dbConnection())
         types.flatMap { it.createStatements(PostgresRenderContext(schemaName)) }.forEach { TransactionManager.current().exec(it) }
         SchemaUtils.create(*tables.toTypedArray())
         val metadata = dbConnection().metaData

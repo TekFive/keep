@@ -2,6 +2,8 @@ package org.tekfive.keep.schema
 
 import org.jetbrains.exposed.v1.core.Sequence
 import org.jetbrains.exposed.v1.core.Table
+import org.tekfive.keep.vector.hasVectorColumns
+import org.tekfive.keep.vector.VECTOR_REQUIREMENTS_SQL
 import java.nio.file.Path
 import java.util.Locale
 
@@ -21,6 +23,7 @@ object PostgresFreshInstallGenerator {
         targetVersion: PostgresTargetVersion = PostgresTargetVersion(),
     ): PostgresFreshInstallPlan {
         validate(keepSchema)
+        require(!keepSchema.hasVectorColumns || targetVersion.major >= 13) { "Vector search requires PostgreSQL 13 or newer" }
 
         return withOfflinePostgresDdlContext(targetVersion) {
             val statements = mutableListOf<String>()
@@ -28,8 +31,10 @@ object PostgresFreshInstallGenerator {
             statements += "SET search_path TO ${quoteIdentifier(keepSchema.schemaName)}, public"
 
             keepSchema.extensions.forEach { extension ->
-                statements += "CREATE EXTENSION IF NOT EXISTS ${quoteIdentifier(extension)}"
+                statements += "CREATE EXTENSION IF NOT EXISTS ${quoteIdentifier(extension)}" +
+                    if (extension == KeepSchema.VECTOR) " WITH SCHEMA public" else ""
             }
+            if (keepSchema.hasVectorColumns) statements += VECTOR_REQUIREMENTS_SQL
 
             statements += keepSchema.beforeTablesSql
             statements += keepSchema.types.flatMap { it.createStatements(PostgresRenderContext(keepSchema.schemaName, targetVersion)) }

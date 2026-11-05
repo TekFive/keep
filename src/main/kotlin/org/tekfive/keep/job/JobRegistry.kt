@@ -26,6 +26,9 @@ class JobRegistry() {
 
     fun register(jobSpec: JobSpec) {
         synchronized(lock) {
+            jobSpec.maxSuccessfulExecutionsToKeep?.let { maximum ->
+                require(maximum >= 0) { "maxSuccessfulExecutionsToKeep must be non-negative for ${jobSpec.jobTypeIdentifier}." }
+            }
             require(!descriptionsByTypeId.containsKey(jobSpec.jobTypeIdentifier)) { "Job type identifier ${jobSpec.jobTypeIdentifier} is already registered." }
             descriptionsByTypeId[jobSpec.jobTypeIdentifier] = jobSpec
         }

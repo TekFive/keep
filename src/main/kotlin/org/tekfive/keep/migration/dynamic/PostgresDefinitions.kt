@@ -151,10 +151,14 @@ data class IndexDefinition(
     val include: List<String> = emptyList(),
     val predicate: SqlExpression? = null,
     val nullsNotDistinct: Boolean = false,
+    val storageParameters: Map<String, Int> = emptyMap(),
 ) {
     init {
         require(keys.isNotEmpty())
         require(name.schema == null || name.schema == table.schema) { "An index belongs to its table's schema" }
+        require(storageParameters.all { (key, value) -> key.matches(Regex("[a-z][a-z0-9_]*")) && value > 0 }) {
+            "Index storage parameters require lowercase identifiers and positive integer values"
+        }
     }
 }
 

@@ -51,6 +51,10 @@ abstract class TypedDataTuple<ID : Any, D : IdentifiedData<ID>>(
     /** Column-declared objects are collected separately from overridable table schema hooks. */
     internal val columnPostgresObjects = mutableListOf<PostgresTableObject>()
 
+    internal val dynamicForeignKeys = mutableListOf<DynamicForeignKey>()
+
+    internal val semanticProperties = mutableListOf<org.tekfive.keep.vector.SemanticProperty>()
+
     internal val columnPreviousNames = linkedMapOf<String, List<String>>()
 
     private val mutableColumnProperties = linkedMapOf<String, KProperty1<*, *>>()
@@ -323,6 +327,9 @@ abstract class TypedDataTuple<ID : Any, D : IdentifiedData<ID>>(
      * transaction; use `db(cache = false)` at the outermost level for changing scopes.
      */
     protected open fun createQuery(): Query = selectAll()
+
+    /** Uses the same application-defined scope as ordinary record queries. */
+    internal fun semanticSearchQuery(): Query = createQuery()
 
     open fun getById(id: ID): D {
         val cache = TransactionCache.current

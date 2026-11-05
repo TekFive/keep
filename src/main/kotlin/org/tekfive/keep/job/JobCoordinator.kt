@@ -272,6 +272,7 @@ class JobCoordinator(
                         databaseGatekeeper,
                         JobRecordsTable,
                         systemIdentifier,
+                        registry,
                     )
                     dispatchers.add(dispatcher)
                     dispatcher.start()

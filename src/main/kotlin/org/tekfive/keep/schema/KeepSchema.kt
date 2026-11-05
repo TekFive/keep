@@ -66,7 +66,11 @@ abstract class KeepSchema(
     val declaredPostgresObjects: List<PostgresTableObject>
         get() = postgresObjects +
             tables.filterIsInstance<DataTableSchema>().flatMap { it.postgresObjects } +
-            tables.filterIsInstance<TypedDataTuple<*, *>>().flatMap { it.columnPostgresObjects }
+            tables.filterIsInstance<TypedDataTuple<*, *>>().flatMap { it.columnPostgresObjects } +
+            tables.filterIsInstance<TypedDataTuple<*, *>>().flatMap { table ->
+                table.dynamicForeignKeys.flatMap { it.postgresObjects(schemaName, tables) } +
+                    table.semanticProperties.flatMap { it.postgresObjects(schemaName, tables) }
+            }
 
     /** Well-known extension names for [extensions]; custom names can also be supplied. */
     companion object {
@@ -82,5 +86,6 @@ abstract class KeepSchema(
         const val TABLEFUNC = "tablefunc"
         const val UNACCENT = "unaccent"
         const val UUID_OSSP = "uuid-ossp"
+        const val VECTOR = "vector"
     }
 }

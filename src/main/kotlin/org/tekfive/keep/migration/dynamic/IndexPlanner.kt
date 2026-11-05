@@ -5,6 +5,7 @@ import org.tekfive.keep.schema.KeepSchema
 import org.tekfive.keep.schema.PostgresIndexDefinition
 import org.tekfive.keep.schema.PostgresRenderContext
 import org.tekfive.keep.schema.PostgresTargetVersion
+import org.tekfive.keep.schema.truncatePostgresIdentifier
 import java.sql.Connection
 import java.util.UUID
 
@@ -19,7 +20,8 @@ internal fun planIndexes(connection: Connection, schema: KeepSchema): IndexPlan 
     schema.tables.forEach { table ->
         val tableName = SqlCursor(TransactionManager.current().identity(table)).name()
         val definitions = declared.filter { it.table == table }
-        val wanted = definitions.mapTo(mutableSetOf()) { it.name } + table.indices.map { it.indexName }
+        val wanted = definitions.mapTo(mutableSetOf()) { it.name } +
+            table.indices.map { truncatePostgresIdentifier(it.indexName) }
         val existing = readIndexes(connection, tableName.toSql())
         existing.filter { (name, value) -> name !in wanted && !value.constraint }.forEach { (name, _) ->
             drops += DropIndex(QualifiedName(name, schema.schemaName))
@@ -37,12 +39,12 @@ internal fun planIndexes(connection: Connection, schema: KeepSchema): IndexPlan 
                         require(!result.getBoolean(1)) { "Index name ${desired.name.toSql()} is already used by another relation" }
                     }
                 }
-                creates += CreateIndex(desired)
+                creates += CreateIndex(desired, concurrently = definition.concurrently)
             } else {
                 val expected = canonicalIndex(connection, definition, desired)
                 if (!actual.valid || actual.shape != expected.shape) {
-                    drops += DropIndex(desired.name)
-                    creates += CreateIndex(desired)
+                    drops += DropIndex(desired.name, concurrently = definition.concurrently)
+                    creates += CreateIndex(desired, concurrently = definition.concurrently)
                 }
             }
         }
@@ -53,6 +55,7 @@ internal fun planIndexes(connection: Connection, schema: KeepSchema): IndexPlan 
 private data class IndexShape(
     val method: String, val unique: Boolean, val keys: List<String>, val include: List<String>,
     val predicate: String?, val nullsNotDistinct: Boolean, val operatorClasses: List<String>,
+    val storageParameters: List<String>,
 )
 private data class ExistingIndex(val shape: IndexShape, val valid: Boolean, val constraint: Boolean)
 
@@ -85,7 +88,7 @@ private fun readIndexes(connection: Connection, table: String): Map<String, Exis
            EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid),
            EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = i.indexrelid
                    AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'),
-           i.indclass::oid[]
+           i.indclass::oid[], ci.reloptions
     FROM pg_index i JOIN pg_class ci ON ci.oid = i.indexrelid JOIN pg_am am ON am.oid = ci.relam
     WHERE i.indrelid = to_regclass(?)
     """.trimIndent()
@@ -99,7 +102,8 @@ private fun readIndexes(connection: Connection, table: String): Map<String, Exis
                     (result.getArray(4).array as Array<*>).map { it.toString() },
                     (result.getArray(5).array as Array<*>).map { it.toString() }, result.getString(6), result.getBoolean(7),
                     // pg_get_indexdef(index, column, ...) omits the operator class; compare it explicitly.
-                    (result.getArray(11).array as Array<*>).map { it.toString() }),
+                    (result.getArray(11).array as Array<*>).map { it.toString() },
+                    (result.getArray(12)?.array as? Array<*>).orEmpty().map { it.toString() }.sorted()),
                     result.getBoolean(8), result.getBoolean(9)))
             }
         }

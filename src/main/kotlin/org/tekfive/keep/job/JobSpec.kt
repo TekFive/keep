@@ -16,6 +16,17 @@ interface JobSpec {
 
     fun createJob(): Job
 
+    /** Creates a job with access to the coordinator's registered job types when needed. */
+    fun createJob(registry: JobRegistry): Job = createJob()
+
+    /**
+     * Maximum successful executions retained for this job type, overriding completed-job age retention.
+     * The cleaner keeps the newest completions regardless of age. Null uses age retention; zero keeps none.
+     * Must be non-negative when specified.
+     */
+    val maxSuccessfulExecutionsToKeep: Int?
+        get() = null
+
     val estimateRuntime: Boolean
         get() = true
 

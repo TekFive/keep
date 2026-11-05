@@ -19,6 +19,7 @@ internal class Dispatcher(
     val databaseGatekeeper: DatabaseGatekeeper,
     val jobsTable: JobRecordsTable,
     val systemIdentifier: String,
+    private val registry: JobRegistry = JobRegistry(),
 ) : Thread() {
 
     private val log: Logger = LoggerFactory.getLogger(Dispatcher::class.java)
@@ -68,7 +69,7 @@ internal class Dispatcher(
         var fatal: VirtualMachineError? = null
         try {
             estimateRuntime(jobRecord, jobSpec)
-            val job = jobSpec.createJob()
+            val job = jobSpec.createJob(registry)
             val context = DispatchContext(
                 jobConfiguration.minSecondsBetweenJobCheckin,
                 job,

@@ -21,6 +21,8 @@ when the worker moves on.
 2. `dispatch` gives the job a runtime estimate when it has none, using
    `JobConfiguration.maxEstimatedRuntimeRecords`. A failure here is logged and
    the job runs without an estimate.
-3. It builds a `DispatchContext` and runs the job.
+3. It creates the job through `JobSpec.createJob(registry)` using the coordinator's
+   registry, builds a `DispatchContext`, and runs the job. Specs that only implement
+   `createJob()` retain their existing factory behavior.
 4. `finalizeCaptured` records the outcome. An interrupted job goes back to
    pending. A failed job may request a retry, which inherits the estimate.

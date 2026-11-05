@@ -6,6 +6,34 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 
 class ExposedStatementAdapterTest {
+    @Test fun `vector index options parse and round trip with concurrency and predicate`() {
+        val create = assertIs<CreateIndex>(ExposedStatementAdapter.parse(
+            "CREATE INDEX CONCURRENTLY vector_idx ON app.items USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 80) WHERE embedding IS NOT NULL",
+        ).single())
+        assertEquals(true, create.concurrently)
+        assertEquals(mapOf("m" to 16, "ef_construction" to 80), create.definition.storageParameters)
+        assertEquals("embedding vector_cosine_ops", create.definition.keys.single().text)
+        assertEquals(create, ExposedStatementAdapter.parse(create.toSql()).single())
+        for (options in listOf("m = 0", "m = -1", "m = 1.5", "m = 16, m = 32", "m = '16'", "")) {
+            assertFailsWith<IllegalArgumentException> {
+                ExposedStatementAdapter.parse("CREATE INDEX vector_idx ON items USING hnsw (embedding vector_cosine_ops) WITH ($options)")
+            }
+        }
+    }
+
+    @Test fun `index names use PostgreSQL byte truncation in create and drop statements`() {
+        val prefix = "x".repeat(62)
+        val name = "${prefix}é_suffix"
+        val create = assertIs<CreateIndex>(
+            ExposedStatementAdapter.parse("CREATE INDEX \"$name\" ON app.items (id)").single(),
+        )
+        assertEquals(QualifiedName(prefix), create.definition.name)
+        val drop = assertIs<DropIndex>(
+            ExposedStatementAdapter.parse("DROP INDEX app.\"$name\"").single(),
+        )
+        assertEquals(QualifiedName(prefix, "app"), drop.name)
+    }
+
     @Test fun `quoted identifiers commas literals and multi-action alters remain structured`() {
         val statements = ExposedStatementAdapter.parse("""ALTER TABLE "some.schema"."some.table" RENAME COLUMN "old.name" TO "new.name""""
         )

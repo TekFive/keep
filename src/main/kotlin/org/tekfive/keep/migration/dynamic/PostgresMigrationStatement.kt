@@ -71,7 +71,9 @@ data class CreateIndex(val definition: IndexDefinition, val concurrently: Boolea
         "CREATE ${if (unique) "UNIQUE " else ""}INDEX ${if (concurrently) "CONCURRENTLY " else ""}${if (ifNotExists) "IF NOT EXISTS " else ""}${quoteIdentifier(name.name)} ON ${table.toSql()}" +
             (method?.let { " USING ${quoteIdentifier(it)}" } ?: "") + " (${keys.joinToString { it.text }})" +
             (if (include.isEmpty()) "" else " INCLUDE (${ConstraintDefinition.names(include)})") +
-            (if (nullsNotDistinct) " NULLS NOT DISTINCT" else "") + (predicate?.let { " WHERE ${it.text}" } ?: "")
+            (if (nullsNotDistinct) " NULLS NOT DISTINCT" else "") +
+            (if (storageParameters.isEmpty()) "" else storageParameters.toSortedMap().entries.joinToString(", ", " WITH (", ")") { (key, value) -> "${quoteIdentifier(key)} = $value" }) +
+            (predicate?.let { " WHERE ${it.text}" } ?: "")
     }
 }
 data class DropIndex(val name: QualifiedName, val concurrently: Boolean = false, val ifExists: Boolean = false, val behavior: DropBehavior = DropBehavior.RESTRICT) : PostgresMigrationStatement {
