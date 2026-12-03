@@ -10,6 +10,7 @@ identities and business rules.
 | Type | Responsibility |
 | --- | --- |
 | `AuditedUuidTable` | Requires a writer for record changes, validates property declarations, and writes provenance and snapshots. |
+| `AuditResourceChange`, `AuditOperation`, `AuditAction` | Describe the redacted change sent to a root table’s hook and carry the caller’s action ID. |
 | `AuditStateBinding`, `PropertyProvenance` | Connect creation attribution and the last writer of each property to application records. |
 | `AuditWriterCodec` | Maps an application's writer type to database columns and JSON. |
 | `AuditValueContributor` | Tracks individual values stored in a single mapped property and merges them against the current row. |
@@ -76,6 +77,30 @@ identity, values, and dirty baseline are not restored by database rollback.
 It locks selected rows, runs the supplied mutation, and records each resulting
 row. Its callback must restrict writes to the selected rows of that table and
 must not delete them. Provenance is preserved unless explicitly requested.
+
+### Recording a change in an outbox
+
+Override `onAuditChange(change)` on the root table. Each recorded create, update,
+or removal invokes it once per snapshot, including child writes and bulk operations.
+The change carries the snapshot ID, root and child identities, writer, changed
+property IDs, and the same redacted JSON stored in history. Its transaction time
+matches the stored snapshot to the millisecond.
+An update hook can call `snapshotTable.previousSnapshot(change)` for the preceding
+redacted snapshot of the same root or child. For a removal the change already
+carries the last stored values. Free-text details stay in the
+snapshot table. A custom serializer must remove sensitive nested values or aliases
+before either the snapshot or hook sees them. A previous snapshot reflects the
+redaction rules in force when it was written. Apply current disclosure rules before
+copying historical fields into a new outbox entry.
+
+To associate several writes with a request or job, wrap them in
+`AuditAction.withId(actionId) { ... }`. The hook receives that UUID. Outside a
+scope the ID is null. Nested scopes restore the previous ID on exit. Each scope
+applies on the calling thread. Pass the ID explicitly when dispatching to a worker.
+
+The hook runs inside the existing savepoint. Write a local outbox row using the
+current transaction. If the hook throws, the resource, snapshot, and outbox write
+roll back together. Deliver the outbox entry after its enclosing transaction commits.
 
 ### Snapshot contents
 

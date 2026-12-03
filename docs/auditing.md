@@ -49,6 +49,24 @@ SQL and database cascades do not create audit snapshots.
 Read the [audit package guide](../src/main/kotlin/org/tekfive/keep/audit/_package.md)
 for codec declarations, property IDs, transaction behavior, children, and history queries.
 
+## Delivering changes to another audit store
+
+Override `onAuditChange` on the root table and insert an outbox entry using the
+current transaction. KEEP calls the hook for changes to the root and its children.
+The event includes the writer, operation, changed property IDs, resource identities,
+snapshot ID, and the redacted snapshot data. For an update, read the previous
+values with `snapshotTable.previousSnapshot(change)?.data`. Supply a shared action ID at the call
+site when the audit record belongs to a request or job.
+
+```kotlin
+AuditAction.withId(requestId) {
+    accounts.edit(account.id, writer) { it.displayName = "Updated name" }
+}
+```
+
+A separate worker can deliver committed outbox entries to the destination.
+The application owns the outbox table and its delivery policy.
+
 ## Next steps
 
 Start with [UUID tables](tables.md), then configure [encrypted storage](encryption.md).

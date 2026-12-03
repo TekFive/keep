@@ -17,6 +17,7 @@ import org.tekfive.keep.data.dataProperty
 import org.tekfive.keep.db.dbTransactionInstant
 import org.tekfive.keep.encryption.EncryptedColumnType
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 import kotlin.reflect.KMutableProperty1
 import kotlin.reflect.KProperty1
@@ -156,6 +157,12 @@ abstract class AuditedUuidTable<D : UuidData, W : Any>(
     /** Hooks execute inside the audited transaction. They must not commit or roll back. */
     protected open fun beforeSave(data: D, writer: W) {}
 
+    /**
+     * Called on the root table for each root or child snapshot, inside the write's savepoint.
+     * Use the current transaction for durable side effects. An exception rolls back the audited mutation.
+     */
+    protected open fun onAuditChange(change: AuditResourceChange<W>) {}
+
     /** Keep custom representations, using the mapped property names for secret and excluded fields. */
     protected open fun serializeSnapshot(data: D): JsonObject = defaultAuditSnapshot(
         data, auditState, writerCodec, secrets + excluded + key(auditState.provenances.name),
@@ -176,7 +183,7 @@ abstract class AuditedUuidTable<D : UuidData, W : Any>(
         checkPropertyMapping()
         check(data.linkedToDb) { "Cannot remove an unstored record." }
         val stored = requireStored(data.id)
-        fileSnapshot(stored, writer, emptySet(), true, details, dbTransactionInstant())
+        fileSnapshot(stored, writer, emptySet(), AuditOperation.REMOVE, details, dbTransactionInstant())
         super.delete(stored)
         data.unlinkFromDB()
     }
@@ -195,7 +202,7 @@ abstract class AuditedUuidTable<D : UuidData, W : Any>(
         val rows = lockRows(ids)
         val at = dbTransactionInstant()
         for (row in rows) {
-            fileSnapshot(row, writer, emptySet(), true, details, at)
+            fileSnapshot(row, writer, emptySet(), AuditOperation.REMOVE, details, at)
             super.delete(row)
         }
         rows.size
@@ -228,7 +235,7 @@ abstract class AuditedUuidTable<D : UuidData, W : Any>(
                 withWrites(before.getValue(row.id), propertyChanges, writer, at)
             } else before.getValue(row.id))
             super.update(stored)
-            fileSnapshot(requireStored(row.id), writer, propertyChanges, false, details, at)
+            fileSnapshot(requireStored(row.id), writer, propertyChanges, AuditOperation.UPDATE, details, at)
         }
         rows.size
     }
@@ -255,7 +262,7 @@ abstract class AuditedUuidTable<D : UuidData, W : Any>(
             // Creation must not accept caller-provided provenance for values that were never written.
             auditState.provenances.set(data, withWrites(emptyList(), changes, writer, at))
             if (creationId == null) super.create(data) else super.create(data, creationId)
-            fileSnapshot(requireStored(data.id), writer, changes, false, details, at)
+            fileSnapshot(requireStored(data.id), writer, changes, AuditOperation.CREATE, details, at)
             contributors.values.forEach { it.saved(data) }
             return true
         }
@@ -270,7 +277,9 @@ abstract class AuditedUuidTable<D : UuidData, W : Any>(
         }
         auditState.provenances.set(data, withWrites(auditState.provenances.get(stored), changes, writer, at))
         super.update(data)
-        if (changes.isNotEmpty()) fileSnapshot(requireStored(data.id), writer, changes, false, details, at)
+        if (changes.isNotEmpty()) {
+            fileSnapshot(requireStored(data.id), writer, changes, AuditOperation.UPDATE, details, at)
+        }
         contributors.values.forEach { it.saved(data) }
         return true
     }
@@ -291,7 +300,7 @@ abstract class AuditedUuidTable<D : UuidData, W : Any>(
         ids.sorted().map { PropertyProvenance(it, writer, at) }
 
     private fun fileSnapshot(
-        data: D, writer: W, changes: Set<UUID>, removed: Boolean, details: String?, at: Instant,
+        data: D, writer: W, changes: Set<UUID>, operation: AuditOperation, details: String?, at: Instant,
     ) {
         // Detach before removing fields; a custom serializer may return an object held by the record.
         val json = serializeSnapshot(data).toJsonString().asRequiredJsonObject()
@@ -301,16 +310,36 @@ abstract class AuditedUuidTable<D : UuidData, W : Any>(
             json.remove("_$name")
         }
         val owner = parent
-        snapshotTable.append(
-            dataId = owner?.parentId?.get(data) ?: data.id,
+        val root = owner?.children?.table ?: this
+        val rootId = owner?.parentId?.get(data) ?: data.id
+        val childId = if (owner == null) null else data.id
+        val childPropertyId = owner?.children?.propertyId
+        val propertyChanges = changes.sorted()
+        val snapshotTime = at.truncatedTo(ChronoUnit.MILLIS)
+        val snapshotId = snapshotTable.append(
+            dataId = rootId,
             writer = writer,
             data = json,
-            propertyChanges = changes,
+            propertyChanges = propertyChanges,
             details = details,
-            childPropertyId = owner?.children?.propertyId,
-            childId = if (owner == null) null else data.id,
-            removed = removed,
-            createdAt = at,
+            childPropertyId = childPropertyId,
+            childId = childId,
+            removed = operation == AuditOperation.REMOVE,
+            createdAt = snapshotTime,
+        )
+        root.onAuditChange(
+            AuditResourceChange(
+                actionId = AuditAction.currentId,
+                operation = operation,
+                snapshotId = snapshotId,
+                rootId = rootId,
+                childPropertyId = childPropertyId,
+                childId = childId,
+                writer = writer,
+                createdAt = snapshotTime,
+                propertyChanges = propertyChanges,
+                data = json,
+            ),
         )
     }
 

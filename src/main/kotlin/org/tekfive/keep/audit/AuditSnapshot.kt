@@ -59,25 +59,26 @@ class AuditSnapshotTable<W : Any>(name: String, codec: AuditWriterCodec<W>) : Ta
         dataId: UUID,
         writer: W,
         data: JsonObject,
-        propertyChanges: Collection<UUID>,
+        propertyChanges: List<UUID>,
         details: String?,
         childPropertyId: UUID?,
         childId: UUID?,
         removed: Boolean,
         createdAt: Instant,
-    ) {
+    ): Long {
         require((childPropertyId == null) == (childId == null)) { "A child snapshot needs both child identifiers." }
-        insert { statement ->
+        val result = insert { statement ->
             statement[this.dataId] = dataId
             this.writer.mapColumns(writer, FilteredUpdateStatement(statement))
             statement[this.data] = data
-            statement[this.propertyChanges] = propertyChanges.distinct().sorted()
+            statement[this.propertyChanges] = propertyChanges
             statement[this.details] = details
             statement[this.childPropertyId] = childPropertyId
             statement[this.childId] = childId
             statement[this.removed] = removed
             statement[this.createdAt] = createdAt
         }
+        return result[id]
     }
 
     fun map(row: ResultRow): AuditSnapshot<W> = AuditSnapshot(
@@ -105,12 +106,25 @@ class AuditSnapshotTable<W : Any>(name: String, codec: AuditWriterCodec<W>) : Ta
         findFirst((this.dataId eq dataId) and childId.isNull(), SortOrder.DESC)
 
     fun previousSnapshot(snapshot: AuditSnapshot<W>): AuditSnapshot<W>? {
-        val sameChild = snapshot.childId?.let { childId eq it } ?: childId.isNull()
-        val sameCollection = snapshot.childPropertyId?.let { childPropertyId eq it } ?: childPropertyId.isNull()
+        return previousSnapshot(snapshot.id, snapshot.dataId, snapshot.childPropertyId, snapshot.childId)
+    }
+
+    /** Fetches the preceding history entry for the same root or child from its root's snapshot table. */
+    fun previousSnapshot(change: AuditResourceChange<W>): AuditSnapshot<W>? {
+        return previousSnapshot(change.snapshotId, change.rootId, change.childPropertyId, change.childId)
+    }
+
+    private fun previousSnapshot(
+        snapshotId: Long,
+        rootId: UUID,
+        collectionId: UUID?,
+        childRowId: UUID?,
+    ): AuditSnapshot<W>? {
+        val sameChild = childRowId?.let { childId eq it } ?: childId.isNull()
+        val sameCollection = collectionId?.let { childPropertyId eq it } ?: childPropertyId.isNull()
         // A transaction can start before another writer but acquire the row lock afterward.
-        // The sequence follows snapshot insertion; transaction timestamps do not.
-        val earlier = id less snapshot.id
-        return findFirst((dataId eq snapshot.dataId) and sameChild and sameCollection and earlier, SortOrder.DESC)
+        val earlier = id less snapshotId
+        return findFirst((dataId eq rootId) and sameChild and sameCollection and earlier, SortOrder.DESC)
     }
 
     /**
