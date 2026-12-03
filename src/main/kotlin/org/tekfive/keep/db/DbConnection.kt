@@ -8,6 +8,7 @@ import org.jetbrains.exposed.v1.core.statements.StatementInterceptor
 import org.jetbrains.exposed.v1.core.vendors.PostgreSQLDialect
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
+import org.jetbrains.exposed.v1.jdbc.transactions.inTopLevelTransaction
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.tekfive.ack.Ack
 import java.io.Closeable
@@ -97,38 +98,53 @@ fun rollback(): Boolean {
 fun inDbTransaction(): Boolean = TransactionManager.currentOrNull() != null
 
 fun <T> db(cache: Boolean = DbConnection.defaultCacheEnabled(), nestTransactions: Boolean = false, block: () -> T): T {
-    val inTransaction = TransactionManager.currentOrNull() != null
-    val run: (() -> T) -> T = if (inTransaction && !nestTransactions) { b -> b() } else { b -> transaction { b() } }
-
-    val isOutermost = DbConnection.transactionStartedAt.get() == null
-    if (isOutermost) {
-        DbConnection.transactionStartedAt.set(DbConnection.clock.millis())
+    val current = TransactionManager.currentOrNull()
+    if (current != null && !nestTransactions) {
+        return DbConnection.inScope(cache, block)
     }
-
-    return try {
-        run {
-            if (cache) {
-                TransactionCache { block() }
-            } else {
-                block()
-            }
-        }
+    val parentCache = TransactionCache.current
+    try {
+        return transaction(current?.db) { DbConnection.inScope(cache, block) }
     } finally {
-        if (isOutermost) {
-            DbConnection.transactionStartedAt.remove()
+        if (current != null) {
+            // A savepoint can update rows already cached by the enclosing transaction.
+            parentCache?.store?.clear()
         }
     }
 }
 
-
 object DbConnection {
     var clock: Clock = Clock.systemUTC()
 
-    internal val transactionStartedAt = ThreadLocal<Long>()
+    private class Start(val transaction: Transaction, val millis: Long)
+    private val start = ThreadLocal<Start>()
 
-    /** Returns the timestamp when the current transaction started, or the current clock time if not in a transaction. */
     val transactionAt: Long
-        get() = transactionStartedAt.get() ?: clock.millis()
+        get() {
+            val value = start.get()
+            if (value != null && value.transaction === TransactionManager.currentOrNull()) {
+                return value.millis
+            }
+            return clock.millis()
+        }
+
+    internal fun <T> inScope(cache: Boolean, block: () -> T): T {
+        val current = TransactionManager.current()
+        val previous = start.get()
+        if (previous?.transaction === current) {
+            return if (cache) TransactionCache(block) else block()
+        }
+        start.set(Start(current, clock.millis()))
+        try {
+            return if (cache) TransactionCache(block) else block()
+        } finally {
+            if (previous == null) {
+                start.remove()
+            } else {
+                start.set(previous)
+            }
+        }
+    }
 
     val jdbcDriver = Ack.string("JDBC_DRIVER", "org.postgresql.Driver", description = "JDBC driver class name.")
 
@@ -160,12 +176,20 @@ object DbConnection {
     private var closeableDataSource: Closeable? = null
 
     private var connectionProvider: ConnectionProvider? = null
+    private var database: Database? = null
 
     val isStarted: Boolean get() = connectionProvider != null
 
     fun isReachable(validationTimeoutSeconds: Int = VALIDATION_TIMEOUT_SECONDS): Boolean =
         runCatching {
-            db(cache = false) { dbConnection().isValid(validationTimeoutSeconds) }
+            val target = database
+            if (target == null) {
+                db(cache = false) { dbConnection().isValid(validationTimeoutSeconds) }
+            } else {
+                inTopLevelTransaction(target) {
+                    dbConnection().isValid(validationTimeoutSeconds)
+                }
+            }
         }.getOrDefault(false)
 
     fun startup() {
@@ -205,14 +229,15 @@ object DbConnection {
             }
         }
 
-        this.connectionProvider = connectionProvider
-
         Database.registerDialectMetadata(PostgreSQLDialect.dialectName) { PostgresMetadata() }
-        Database.connect({ CommitGuardConnection.wrap(connectionProvider.getConnection()) }, DatabaseConfig {
+        val applicationDatabase = Database.connect({ CommitGuardConnection.wrap(connectionProvider.getConnection()) }, DatabaseConfig {
             explicitDialect = PostgreSQLDialect()
             defaultMaxAttempts = 1
             useNestedTransactions = true
         })
+        database = applicationDatabase
+        this.connectionProvider = connectionProvider
+        DatabaseHandle.onApplicationStartup(applicationDatabase)
     }
 
     fun createConnection(): Connection {
@@ -222,6 +247,8 @@ object DbConnection {
     }
 
     fun shutdown() {
+        database?.let { TransactionManager.closeAndUnregister(it) }
+        database = null
         closeableDataSource?.close()
         closeableDataSource = null
         connectionProvider = null

@@ -1,5 +1,7 @@
 package org.tekfive.keep.db
 
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
+
 /**
  * Thread-local cache scoped to a [db] transaction. When enabled via `db(cache = true) { ... }`,
  * query methods on [DataTuple] (e.g. `getById`, `findById`) will read from and populate this cache,
@@ -12,6 +14,8 @@ package org.tekfive.keep.db
  * ```
  */
 class TransactionCache internal constructor() {
+
+    private val owner = TransactionManager.currentOrNull()
 
     @PublishedApi
     internal val store = HashMap<Any, Any?>()
@@ -46,16 +50,28 @@ class TransactionCache internal constructor() {
     companion object {
         private val threadLocal = ThreadLocal<TransactionCache?>()
 
-        val current: TransactionCache? get() = threadLocal.get()
+        val current: TransactionCache?
+            get() {
+                val cache = threadLocal.get()
+                if (cache?.owner !== TransactionManager.currentOrNull()) {
+                    return null
+                }
+                return cache
+            }
 
         operator fun <T> invoke(block: () -> T): T {
             if (current != null) return block()
+            val previous = threadLocal.get()
             val cache = TransactionCache()
             threadLocal.set(cache)
             return try {
                 block()
             } finally {
-                threadLocal.remove()
+                if (previous == null) {
+                    threadLocal.remove()
+                } else {
+                    threadLocal.set(previous)
+                }
             }
         }
     }

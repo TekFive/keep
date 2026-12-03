@@ -42,6 +42,31 @@ Recovery can require a fresh connection and retrying the entire transaction. A c
 may leave the commit outcome unknown, so `true` does not guarantee that replaying a write is safe.
 These helpers do not change the job subsystem's existing, broader database retry policy.
 
+## Additional database connections
+
+Open a `DatabaseHandle` with a `HikariConfig` for each additional target. The handle owns its pool.
+Set the URL and credentials for the target database. Set `schema` to an existing PostgreSQL schema
+when the deployment selects one. Each borrowed connection must resolve that exact schema.
+
+```kotlin
+DatabaseHandle.open(auditPoolConfig).use { audit ->
+    audit.transaction {
+        // Keep table operations use the audit connection here.
+    }
+}
+```
+
+Open handles at startup and close them after their workers finish. Opening an additional handle preserves
+the existing default database. If the process has no registered database, its first handle becomes
+the implicit default. `transaction` joins work already running on that handle. A different handle
+opens its own transaction. `independentTransaction` always uses a separate connection and commit,
+even on the same handle. Concurrent independent work needs enough pool capacity for both connections.
+
+Each independent transaction has its own Keep cache and start time. A failure in the outer transaction
+can leave a successful independent write committed. To commit writes to two schemas together, address
+both tables from the same authorized connection. Use `isReachable()` to probe a handle through its
+own connection.
+
 ## Transaction Utilities
 
 The `db { ... }` helper centralizes Exposed transaction usage. If code is already running inside a transaction, `db` reuses it by default; otherwise it starts one. This lets table helpers and application code compose without accidentally opening unrelated transactions.
