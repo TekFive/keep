@@ -9,7 +9,7 @@ plugins {
 }
 
 group = "org.tekfive"
-version = "1.1.3"
+version = "1.1.4"
 
 val jarTempFilePrefix = "${rootProject.name}-jar-"
 
