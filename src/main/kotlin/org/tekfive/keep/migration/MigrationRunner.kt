@@ -7,6 +7,7 @@ import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.slf4j.LoggerFactory
+import org.tekfive.keep.db.DatabaseHandle
 import org.tekfive.keep.db.db
 import org.tekfive.keep.db.dbCommit
 import java.net.InetAddress
@@ -42,62 +43,63 @@ object MigrationRunner {
 
     private val log = LoggerFactory.getLogger(MigrationRunner::class.java)
 
+    /** Uses the current transaction when present. Applying a migration commits that transaction. */
     fun run(migrations: List<Migration>) {
-        validate(migrations)
+        runMigrations(migrations, MigrationHistoryTable) { work -> db(block = work) }
+    }
 
-        // Bootstrap history table on first-ever run. Idempotent.
-        db { SchemaUtils.create(MigrationHistoryTable) }
-
-        val sorted = migrations.sortedBy { it.version }
-        for (migration in sorted) {
-            applyOne(migration)
+    /** Runs migrations on independent connections to [handle], even when the caller has an open transaction. */
+    fun run(handle: DatabaseHandle, migrations: List<Migration>, namespace: String? = null) {
+        val history = if (namespace == null) MigrationHistoryTable else MigrationHistoryTable.forNamespace(namespace)
+        runMigrations(migrations, history) { work ->
+            handle.independentTransaction(cache = false, block = work)
         }
     }
 
-    private fun applyOne(migration: Migration) {
-        db {
-            val tx = TransactionManager.current()
+    private fun runMigrations(
+        migrations: List<Migration>,
+        history: MigrationHistory,
+        transaction: (() -> Unit) -> Unit,
+    ) {
+        validate(migrations)
+        transaction {
+            // The catalog change becomes visible when this transaction commits, including on an ambient connection.
+            TransactionManager.current().exec("SELECT pg_advisory_xact_lock($ADVISORY_LOCK_KEY)")
+            SchemaUtils.create(history)
+        }
+        for (migration in migrations.sortedBy { it.version }) {
+            transaction { withMigrationLock { tx -> applyIfPending(tx, history, migration) } }
+        }
+    }
 
-            // Session-level advisory lock: survives transaction commits that DDL inside
-            // apply() may trigger (e.g. SchemaUtils.create commits the transaction).
-            // Must be released explicitly with pg_advisory_unlock on the same connection
-            // after the history row has been committed. The try/finally guarantees the
-            // lock is released even if apply() throws — without it the rolled-back
-            // connection would return to the HikariCP pool with the lock still held,
-            // poisoning subsequent borrowers.
-            tx.exec("SELECT pg_advisory_lock($ADVISORY_LOCK_KEY)")
-            try {
-                val alreadyApplied = MigrationHistoryTable
-                    .selectAll()
-                    .where { MigrationHistoryTable.version eq migration.version }
-                    .any()
+    private fun applyIfPending(tx: JdbcTransaction, history: MigrationHistory, migration: Migration) {
+        if (history.selectAll().where { history.version eq migration.version }.any()) {
+            log.debug("Migration V{}: {} already applied; skipping", migration.version, migration.name)
+            return
+        }
 
-                if (alreadyApplied) {
-                    log.debug("Migration V{}: {} already applied; skipping", migration.version, migration.name)
-                    return@db
-                }
+        log.info("Applying migration V{}: {}", migration.version, migration.name)
+        migration.apply(tx)
+        history.insert {
+            it[version] = migration.version
+            it[name] = migration.name
+            it[appliedAt] = System.currentTimeMillis()
+            it[appliedBy] = appliedByIdentifier()
+        }
+        // Waiting peers must see the completed migration before the session-level lock is released.
+        dbCommit()
+    }
 
-                log.info("Applying migration V{}: {}", migration.version, migration.name)
-                migration.apply(tx)
-
-                // apply() may have committed the current transaction (e.g. via SchemaUtils.create).
-                // Insert the history row in whatever transaction state we are now in.
-                MigrationHistoryTable.insert {
-                    it[version] = migration.version
-                    it[name] = migration.name
-                    it[appliedAt] = System.currentTimeMillis()
-                    it[appliedBy] = appliedByIdentifier()
-                }
-
-                // Commit the history row BEFORE releasing the lock so that any peer waiting
-                // on the lock will see the completed migration when it reads history.
-                dbCommit()
-            } catch (t: Throwable) {
-                rollbackBeforeUnlock(tx, t)
-                throw t
-            } finally {
-                releaseLock(tx)
-            }
+    private fun withMigrationLock(block: (JdbcTransaction) -> Unit) {
+        val tx = TransactionManager.current()
+        tx.exec("SELECT pg_advisory_lock($ADVISORY_LOCK_KEY)")
+        try {
+            block(tx)
+        } catch (failure: Throwable) {
+            rollbackBeforeUnlock(tx, failure)
+            throw failure
+        } finally {
+            releaseLock(tx)
         }
     }
 

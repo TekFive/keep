@@ -2,18 +2,8 @@ package org.tekfive.keep.migration
 
 import org.jetbrains.exposed.v1.core.Table
 
-/**
- * Records which migrations have been applied to this database. Managed
- * exclusively by [MigrationRunner]; do not write to it from application
- * code.
- *
- * The primary key is [version]; attempting to insert a duplicate row
- * yields a SQL unique-constraint violation, which the runner relies on as
- * a last-line-of-defense against concurrent peers racing past the
- * advisory lock.
- */
-object MigrationHistoryTable : Table("keep_schema_migrations") {
-
+/** Table layout used by the default migration history and each module's history. */
+open class MigrationHistory internal constructor(name: String) : Table(name) {
     val version = long("version")
 
     val name = text("name")
@@ -24,4 +14,18 @@ object MigrationHistoryTable : Table("keep_schema_migrations") {
     val appliedBy = text("applied_by")
 
     override val primaryKey = PrimaryKey(version)
+}
+
+/** The original migration history for an installation. */
+object MigrationHistoryTable : MigrationHistory("keep_schema_migrations") {
+    private val validNamespace = Regex("[a-z][a-z0-9_]*")
+
+    /** Use this same declaration in a shared schema inventory to preserve a module's history table. */
+    fun forNamespace(namespace: String): MigrationHistory {
+        val historyName = "${tableName}_$namespace"
+        require(validNamespace.matches(namespace) && historyName.length <= 63) {
+            "Migration namespace must be a lowercase SQL identifier and fit within a 63-byte history table name."
+        }
+        return MigrationHistory(historyName)
+    }
 }

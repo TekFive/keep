@@ -228,6 +228,32 @@ MigrationRunner.run(migrations)
 
 The runner uses a PostgreSQL session-level advisory lock so multiple application instances can call `MigrationRunner.run` during startup without racing. History is re-read after acquiring the lock so peers skip migrations that another instance already applied.
 
+### Targeting a database and sharing a schema
+
+Use a database handle to run migrations on its configured database and schema.
+The handle opens an independent transaction for each migration. Calling
+`MigrationRunner.run(migrations)` inside an existing transaction retains its
+connection and session settings. Each newly applied migration commits that
+transaction, including any pending caller writes. Call the legacy entry point
+from a transaction the runner may commit, or call it outside a transaction
+to use the default database. History creation uses a transaction-level lock.
+Each migration uses a session-level lock.
+
+```kotlin
+MigrationRunner.run(handle, applicationMigrations)
+MigrationRunner.run(handle, auditMigrations, namespace = "audit")
+```
+
+The first call uses the original `keep_schema_migrations` table. The second uses
+`keep_schema_migrations_audit`. Each list can have its own version 1. Keep each
+namespace stable across deployments. Use lowercase ASCII letters, digits, and
+underscores, beginning with a letter. The full table name must fit in 63 bytes.
+
+When modules share a schema, pass their combined object inventory to the dynamic
+migration planner. Include `MigrationHistoryTable` and each
+`MigrationHistoryTable.forNamespace(name)` in that inventory. The planner can
+propose dropping undeclared objects anywhere in the target schema.
+
 ## Next steps
 
 See [schema declarations](schema.md) for the source model, and [job upgrades](jobs.md#upgrading-existing-job-tables) for the ordered job migrations.
